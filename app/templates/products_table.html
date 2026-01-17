@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+
+{% from "components/dialog.html" import dialog %}
+
+{% block title %}Products Table{% endblock %}
+
+{% block extra_css %}
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <!-- Dialog Polyfill -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.css">
+    <style>
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: hsl(var(--card));
+            border: 1px solid hsl(var(--border));
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        
+        thead {
+            background: hsl(var(--muted));
+            border-bottom: 2px solid hsl(var(--border));
+        }
+        
+        th {
+            padding: 1rem;
+            text-align: left;
+            font-weight: 600;
+            color: hsl(var(--foreground));
+            font-size: 0.875rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        
+        td {
+            padding: 1rem;
+            border-bottom: 1px solid hsl(var(--border));
+            color: hsl(var(--foreground));
+        }
+        
+        tr:last-child td {
+            border-bottom: none;
+        }
+        
+        tbody tr:hover {
+            background: hsl(var(--muted) / 0.5);
+        }
+        
+        .badge {
+            display: inline-block;
+            padding: 0.25rem 0.75rem;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        
+        .badge-success {
+            background: #dcfce7;
+            color: #166534;
+        }
+        
+        .badge-warning {
+            background: #fef3c7;
+            color: #b45309;
+        }
+        
+        .dark .badge-success {
+            background: #166534;
+            color: #dcfce7;
+        }
+        
+        .dark .badge-warning {
+            background: #b45309;
+            color: #fef3c7;
+        }
+    </style>
+{% endblock %}
+
+{% block content %}
+<div class="flex justify-between items-center mb-6">
+    <h1 class="text-3xl font-bold">Products Table</h1>
+    <button 
+        type="button" 
+        onclick="openDialog('dialog-add-product')" 
+        class="rounded-md bg-primary text-primary-foreground px-4 py-2 hover:bg-primary/90"
+    >
+        + Add New Product
+    </button>
+</div>
+
+<div class="rounded-lg overflow-hidden shadow-sm">
+    <table>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Price</th>
+                <th>Stock Status</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody id="products-body">
+            {% for product in products %}
+            <tr>
+                <td><strong>{{ product.name }}</strong></td>
+                <td>${{ "%.2f"|format(product.price) }}</td>
+                <td>
+                    {% if product.in_stock %}
+                        <span class="badge badge-success">✓ In Stock</span>
+                    {% else %}
+                        <span class="badge badge-warning">✗ Out of Stock</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <button
+                        class="rounded-md bg-destructive text-destructive-foreground px-3 py-1.5 text-sm hover:bg-destructive/90"
+                        hx-delete="/products/{{ product.name }}"
+                        hx-confirm="Are you sure you want to delete {{ product.name }}?"
+                        hx-target="closest tr"
+                        hx-swap="delete"
+                    >
+                        Delete
+                    </button>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<!-- Add Product Dialog -->
+{% call dialog(
+    id="dialog-add-product",
+    title="Add New Product",
+    description="Fill in the product details",
+    dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+) %}
+    <form hx-post="/products-form" hx-on::htmx:afterRequest="if(event.detail.xhr.status == 200) { document.getElementById('dialog-add-product').close(); location.reload(); }">
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label class="block text-sm font-medium mb-2">Name:</label>
+                <input 
+                    type="text" 
+                    name="name" 
+                    required 
+                    class="w-full rounded-md border border-input bg-background px-3 py-2"
+                >
+            </div>
+            <div>
+                <label class="block text-sm font-medium mb-2">Price:</label>
+                <input 
+                    type="number" 
+                    name="price" 
+                    step="0.01" 
+                    required 
+                    class="w-full rounded-md border border-input bg-background px-3 py-2"
+                >
+            </div>
+            <div>
+                <label class="block text-sm font-medium mb-2">Image URL:</label>
+                <input 
+                    type="url" 
+                    name="image_url" 
+                    placeholder="https://example.com/image.jpg" 
+                    class="w-full rounded-md border border-input bg-background px-3 py-2"
+                >
+            </div>
+            <div>
+                <label class="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" name="in_stock" value="true" class="rounded border-input">
+                    <span class="text-sm font-medium">In Stock</span>
+                </label>
+            </div>
+            <button 
+                type="submit" 
+                class="w-full rounded-md bg-primary text-primary-foreground px-4 py-2 hover:bg-primary/90"
+            >
+                Create Product
+            </button>
+        </div>
+    </form>
+{% endcall %}
+{% endblock %}
+
+{% block extra_js %}
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS JS -->
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js"></script>
+    <!-- Dialog Polyfill -->
+    <script src="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.js"></script>
+    <script>
+        function openDialog(dialogId) {
+            const dialog = document.getElementById(dialogId);
+            if (dialog) {
+                if (dialog.showModal) {
+                    dialog.showModal();
+                } else if (window.dialogPolyfill) {
+                    window.dialogPolyfill.registerDialog(dialog);
+                    dialog.showModal();
+                }
+            }
+        }
+    </script>
+{% endblock %}

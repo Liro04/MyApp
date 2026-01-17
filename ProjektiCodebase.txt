@@ -1,0 +1,2736 @@
+
+
+--- START OF FILE: .\bundler.py ---
+
+import os
+
+# 1. Configuration Settings
+EXTENSIONS = {'.py', '.js', '.html', '.css', '.java', '.cpp', '.h', '.ts', '.jsx', '.tsx'}
+OUTPUT_FILE = 'ProjektiCodebase.txt'
+
+# 2. Exclusion Lists
+# Directories commonly created by tools/IDEs (e.g., node_modules, virtual envs, build output)
+EXCLUDED_DIRS = {
+    '.git', '.svn', '.venv', 'venv', 'env', 
+    'node_modules', 'dist', 'build', 'out', 
+    '__pycache__', '.idea', '.vscode'
+}
+
+# Files that are often auto-generated (e.g., lock files, compiled assets)
+EXCLUDED_FILES = {
+    'package-lock.json', 'yarn.lock', 'Procfile',
+    'requirements.txt', 'Pipfile.lock', 'Manifest.in'
+}
+
+
+with open(OUTPUT_FILE, 'w', encoding='utf-8') as outfile:
+    for root, dirs, files in os.walk("."):
+        
+        # --- FIX 1: Filter out generated/temporary directories ---
+        # Modify 'dirs' in place to skip unwanted directories in subsequent walks
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in EXCLUDED_DIRS]
+        
+        for file in files:
+            file_path = os.path.join(root, file)
+            file_ext = os.path.splitext(file)[1]
+            
+            # --- FIX 2: Filter out generated files by name ---
+            if file in EXCLUDED_FILES:
+                continue
+            
+            # 3. Process the file if the extension matches
+            if file_ext in EXTENSIONS:
+                outfile.write(f"\n\n--- START OF FILE: {file_path} ---\n\n")
+                try:
+                    # 'r' for reading, 'utf-8' for broad compatibility
+                    with open(file_path, 'r', encoding='utf-8') as infile:
+                        outfile.write(infile.read())
+                except Exception as e:
+                    # Handles files that might be corrupted or have strange encodings
+                    outfile.write(f"Error reading file: {e}")
+
+--- START OF FILE: .\app\database.py ---
+
+import sqlite3
+from models import Product, CreateProductDTO, UpdateProductDTO
+
+
+
+# DB connection
+
+def get_db_connection():
+    conn = sqlite3.connect("products.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+
+# DB setup
+
+def create_tables():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            price REAL NOT NULL,
+            in_stock INTEGER NOT NULL,
+            image_url TEXT DEFAULT 'https://via.placeholder.com/200?text=No+Image'
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+
+# CREATE
+
+def create_product(dto: CreateProductDTO) -> Product:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "INSERT INTO products (name, price, in_stock, image_url) VALUES (?, ?, ?, ?)",
+        (dto.name, dto.price, int(dto.in_stock), dto.image_url)
+    )
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=dto.name,
+        price=dto.price,
+        in_stock=dto.in_stock,
+        image_url=dto.image_url
+    )
+
+
+
+# READ ONE
+
+def get_product_by_name(name: str) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT name, price, in_stock, image_url FROM products WHERE name = ?",
+        (name,)
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return Product(
+        name=row["name"],
+        price=row["price"],
+        in_stock=bool(row["in_stock"]),
+        image_url=row["image_url"]
+    )
+
+
+
+# READ ALL
+
+def get_all_products() -> list[Product]:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT name, price, in_stock, image_url FROM products")
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        Product(
+            name=row["name"],
+            price=row["price"],
+            in_stock=bool(row["in_stock"]),
+            image_url=row["image_url"]
+        )
+        for row in rows
+    ]
+
+
+
+# UPDATE
+
+def update_product(name: str, dto: UpdateProductDTO) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "UPDATE products SET price = ?, in_stock = ? WHERE name = ?",
+        (dto.price, int(dto.in_stock), name)
+    )
+
+    if cursor.rowcount == 0:
+        conn.close()
+        return None
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=name,
+        price=dto.price,
+        in_stock=dto.in_stock
+    )
+
+
+
+# DELETE
+
+def delete_product(name: str) -> bool:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "DELETE FROM products WHERE name = ?",
+        (name,)
+    )
+
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+
+    return deleted
+
+--- START OF FILE: .\app\main.py ---
+
+from fastapi import FastAPI, Form, HTTPException, status
+from fastapi.templating import Jinja2Templates
+from fastapi import Request
+from fastapi import Response
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from models import Product, CreateProductDTO, UpdateProductDTO
+from pydantic import BaseModel
+from database import(
+    create_tables,
+    create_product,
+    get_product_by_name,
+    get_all_products,
+    update_product,
+    delete_product,
+)
+
+fake_users_db = {
+    "johndoe": {
+        "username": "johndoe",
+        "full_name": "John Doe",
+        "email": "johndoe@example.com",
+        "hashed_password": "fakehashedsecret",
+        "disabled": False,
+    },
+    "alice": {
+        "username": "alice",
+        "full_name": "Alice Wonderson",
+        "email": "alice@example.com",
+        "hashed_password": "fakehashedsecret2",
+    },
+}
+
+
+app = FastAPI()
+
+
+
+
+templates = Jinja2Templates(directory="templates")
+
+@app.get("/login")
+def get_login(request: Request):
+    return templates.TemplateResponse("login.html", {"request": request})
+
+def fake_hash_password(password: str):
+    return "fakehashed" + password
+
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+
+
+@app.post("/login")
+async def login_post(
+    username: str = Form(...), 
+    password: str = Form(...)
+):
+    # This is where we will check the credentials
+    print(f"Trying to log in: {username}")
+    return {"message": "Data received!"}
+
+class User(BaseModel):
+    username: str
+    email: str | None = None
+    full_name: str | None = None
+    disabled: bool | None = None
+
+class UserInDb(User):
+    hashed_password: str
+# Correct: fake_decode_token is **outside** get_user
+def get_user(db, username: str):
+    if username in db:
+        user_dict = db[username]
+        return UserInDb(**user_dict)
+    return None  # if user not found
+
+
+def fake_decode_token(token: str):
+    user = get_user(fake_users_db, token)
+    return user
+
+
+  
+    
+
+async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
+    user = fake_decode_token(token)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+async def get_current_active_user(
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    if current_user.disabled:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    return current_user
+
+
+@app.post("/token")
+async def login(form_data: Annotated[OAuth2PasswordRequestForm, Depends()]):
+    user_dict = fake_users_db.get(form_data.username)
+    if not user_dict:
+        raise HTTPException(status_code=400, detail="Incorrect username or password")
+    user = UserInDB(**user_dict)
+    hashed_password = fake_hash_password(form_data.password)
+    if not hashed_password == user.hashed_password:
+        raise HTTPException(status_code=400, detail="Incorrect username or password")
+
+    return {"access_token": user.username, "token_type": "bearer"}
+
+
+@app.get("/users/me")
+async def read_users_me(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+):
+    return current_user
+# Ensure DB exists at startup
+create_tables()
+
+
+# ROOT
+@app.get("/")
+def root():
+    return {"message": "API is running"}
+
+
+
+
+
+# new root for the html page
+@app.get("/products-page")
+def products_page(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# products table page
+@app.get("/products-table")
+def products_table(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products_table.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# product form page to create new product
+@app.get("/products-form")
+def products_form(request: Request):
+    return templates.TemplateResponse(
+        "product_form.html",
+        {"request": request}
+    )
+
+
+# CREATE (JSON API – Swagger, Postman, etc.)
+@app.post("/products", response_model=Product)
+def create(dto: CreateProductDTO):
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    return create_product(dto)
+
+
+# READ ALL
+@app.get("/products", response_model=list[Product])
+def read_all():
+    return get_all_products()
+
+
+# READ ONE
+@app.get("/products/{name}", response_model=Product)
+def read_one(name: str):
+    product = get_product_by_name(name)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# UPDATE
+@app.put("/products/{name}", response_model=Product)
+def update(name: str, dto: UpdateProductDTO):
+    product = update_product(name, dto)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# DELETE
+@app.delete("/products/{name}")
+def delete(name: str): #defines function that will respond to DELETE requests at the /products/{name} endpoint
+    success = delete_product(name) # calls the delete_product function from database
+    if not success: # checks if the deletion was unsuccessful
+        raise HTTPException(status_code=404, detail="Product not found") # raises 404 error if product not found
+    return ""
+
+
+# new endpoint to create product via form
+@app.post("/products-form")
+def create_from_form(
+    request: Request,
+    name: str = Form(...),
+    price: float = Form(...),
+    in_stock: bool = Form(False),
+    image_url: str = Form("https://via.placeholder.com/200?text=No+Image"),
+):
+    dto = CreateProductDTO(
+        name=name,
+        price=price,
+        in_stock=in_stock,
+        image_url=image_url
+    )
+
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    create_product(dto)
+
+    # Return success status - frontend will handle the reload
+    return {"status": "success"}
+
+--- START OF FILE: .\app\models.py ---
+
+from pydantic import BaseModel
+#what does a product contain
+class Product(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+    image_url: str = "https://via.placeholder.com/200?text=No+Image"
+
+
+#what do i require from the client to create a product
+class CreateProductDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+    image_url: str = "https://via.placeholder.com/200?text=No+Image"
+
+
+#when updated the name doesn't usually change only price and stock
+class UpdateProductDTO(BaseModel):
+    price: float
+    in_stock: bool
+
+
+
+--- START OF FILE: .\app\fastapi-htmx-example\dictionaries.py ---
+
+from pydantic import BaseModel
+
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+class DBItem(Item):
+    name: str
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+class UpdateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+class GetItemDTO(BaseModel):
+    name: str
+
+items = {}
+
+def add_item_to_db(item: DBItem):
+    items[item.name] = Item(price=item.price, in_stock=item.in_stock)
+
+def get_all_items():
+    return items
+
+def get_item_by_name(name: str):
+    return items.get(name)
+
+item = Item(price=19.99, in_stock=True)
+db_item = DBItem(name="Sample Item", price=18.99, in_stock=True)
+item_dto = CreateItemDTO(name="DTO Item", price=17.99, in_stock=True)
+
+print(item)
+print(db_item)
+print(item_dto)
+
+print("Database:")
+
+print(get_all_items())
+
+add_item_to_db(DBItem(name="Another Item", price=15.99, in_stock=False))
+
+print(get_all_items())
+
+add_item_to_db(DBItem(name="Yet Another Item", price=16.99, in_stock=False))
+
+print(get_all_items())
+
+print(get_item_by_name("Sample Item"))
+
+print(get_item_by_name("Another Item"))
+
+
+--- START OF FILE: .\app\fastapi-htmx-example\main1.py ---
+
+import sqlite3
+from pydantic import BaseModel
+
+
+
+# DATA MODELS (Pydantic)
+
+
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+
+class DBItem(Item):
+    name: str
+
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+class UpdateItemDTO(BaseModel):
+    price: float
+    in_stock: bool
+
+
+class GetItemDTO(BaseModel):
+    name: str
+
+
+
+# DATABASE CONNECTION
+
+
+def get_db_connection():
+    conn = sqlite3.connect("items.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+
+# DATABASE SETUP
+
+
+def create_table():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS items (
+            name TEXT PRIMARY KEY,
+            price REAL NOT NULL,
+            in_stock INTEGER NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def clear_items():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM items")
+    conn.commit()
+    conn.close()
+
+
+
+# DATABASE OPERATIONS (CRUD)
+
+
+def add_item_to_db(item: CreateItemDTO):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        INSERT INTO items (name, price, in_stock)
+        VALUES (?, ?, ?)
+    """, (item.name, item.price, int(item.in_stock)))
+
+    conn.commit()
+    conn.close()
+
+
+def get_all_items():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM items")
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        DBItem(
+            name=row["name"],
+            price=row["price"],
+            in_stock=bool(row["in_stock"])
+        )
+        for row in rows
+    ]
+
+
+def get_item_by_name(name: str):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT * FROM items WHERE name = ?",
+        (name,)
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return DBItem(
+        name=row["name"],
+        price=row["price"],
+        in_stock=bool(row["in_stock"])
+    )
+
+
+
+# RUN PROGRAM
+
+
+create_table()
+clear_items()
+
+add_item_to_db(CreateItemDTO(name="Keyboard", price=19.99, in_stock=False))
+add_item_to_db(CreateItemDTO(name="Headset", price=20.80, in_stock=True))
+add_item_to_db(CreateItemDTO(name="Mouse", price=18.49, in_stock=True))
+add_item_to_db(CreateItemDTO(name="Laptop", price=599.99, in_stock=True))
+
+print("All items:")
+print(get_all_items())
+
+print("\nSingle items:")
+print(get_item_by_name("Keyboard"))
+print(get_item_by_name("Headset"))
+print(get_item_by_name("Mouse"))
+print(get_item_by_name("Laptop"))
+print(get_item_by_name("NonExistingItem"))
+
+--- START OF FILE: .\app\fastapi-htmx-example\test.py ---
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI()
+
+# # ---------------- EXAMPLE 1 ----------------
+# @app.get("/hello/{username}")
+# def say_hello(username: str):
+#     return {"message": f"Hello, {username}!"}
+
+# # ---------------- EXAMPLE 2 ----------------
+# @app.get("/info")
+# def get_info(age: int, country: str):
+#     return {
+#         "Age received": age,
+#         "Country received": country
+#     }
+
+
+# ---------------- EXAMPLE 3 ----------------
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+# temp storage (fake db)
+items = {}
+
+cola = {"cola": Item(price=1.5, in_stock=True)}
+items.update(cola)
+pepsi = {"cepsi": Item(price=1.4, in_stock=True)}
+items.update(pepsi)
+
+# ------------------- POST -------------------
+@app.post("/items")
+def create_item(item: CreateItemDTO):
+    items.update({item.name: Item(price=item.price, in_stock=item.in_stock)})
+    return {
+        "message": "Item created successfully",
+        "item": item
+    }
+
+
+# ------------------- GET -------------------
+@app.get("/items")
+def get_items():
+    return {
+        "total": len(items),
+        "items": items
+    }
+
+
+@app.get("/items/{item_name}")
+def get_item(item_name: str):
+    return items.get(item_name)
+
+# ------------------- PUT -------------------
+@app.put("/items/{item_id}")
+def update_item(item_name: str, updated_item: Item):
+
+    items[item_name] = updated_item
+    items.update({item_name: updated_item})
+
+    return {
+        "message": "Item updated!",
+        "item": updated_item
+    }
+
+
+# ------------------- DELETE -------------------
+@app.delete("/items/{item_id}")
+def delete_item(item_name: str):
+
+    print(items)
+    deleted = items.pop(item_name)
+    return {
+        "message": "Item deleted!",
+        "deleted": deleted
+    }
+# To run the app, use the command: uvicorn main:app --reload
+#ta modivikoj items per ti aksesau nje item  (cola) me pak fjal nje item specifik
+# ta ndroj databasen nvend at tperdori dict
+
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\database.py ---
+
+import sqlite3
+from models import Product, CreateProductDTO, UpdateProductDTO
+
+
+
+# DB connection
+
+def get_db_connection():
+    conn = sqlite3.connect("products.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+
+# DB setup
+
+def create_tables():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            price REAL NOT NULL,
+            in_stock INTEGER NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+
+# CREATE
+
+def create_product(dto: CreateProductDTO) -> Product:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "INSERT INTO products (name, price, in_stock) VALUES (?, ?, ?)",
+        (dto.name, dto.price, int(dto.in_stock))
+    )
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=dto.name,
+        price=dto.price,
+        in_stock=dto.in_stock
+    )
+
+
+
+# READ ONE
+
+def get_product_by_name(name: str) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT name, price, in_stock FROM products WHERE name = ?",
+        (name,)
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return Product(
+        name=row["name"],
+        price=row["price"],
+        in_stock=bool(row["in_stock"])
+    )
+
+
+
+# READ ALL
+
+def get_all_products() -> list[Product]:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT name, price, in_stock FROM products")
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        Product(
+            name=row["name"],
+            price=row["price"],
+            in_stock=bool(row["in_stock"])
+        )
+        for row in rows
+    ]
+
+
+
+# UPDATE
+
+def update_product(name: str, dto: UpdateProductDTO) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "UPDATE products SET price = ?, in_stock = ? WHERE name = ?",
+        (dto.price, int(dto.in_stock), name)
+    )
+
+    if cursor.rowcount == 0:
+        conn.close()
+        return None
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=name,
+        price=dto.price,
+        in_stock=dto.in_stock
+    )
+
+
+
+# DELETE
+
+def delete_product(name: str) -> bool:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "DELETE FROM products WHERE name = ?",
+        (name,)
+    )
+
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+
+    return deleted
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\main.py ---
+
+from fastapi import FastAPI, Form, HTTPException
+from fastapi.templating import Jinja2Templates
+from fastapi import Request
+from fastapi import Response
+from models import Product, CreateProductDTO, UpdateProductDTO
+from database import (
+    create_tables,
+    create_product,
+    get_product_by_name,
+    get_all_products,
+    update_product,
+    delete_product,
+)
+
+app = FastAPI()
+templates = Jinja2Templates(directory="templates")
+
+# Ensure DB exists at startup
+create_tables()
+
+
+# ROOT
+@app.get("/")
+def root():
+    return {"message": "API is running"}
+
+
+# new root for the html page
+@app.get("/products-page")
+def products_page(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# products table page
+@app.get("/products-table")
+def products_table(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products_table.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# product form page to create new product
+@app.get("/products-form")
+def products_form(request: Request):
+    return templates.TemplateResponse(
+        "product_form.html",
+        {"request": request}
+    )
+
+
+# CREATE (JSON API – Swagger, Postman, etc.)
+@app.post("/products", response_model=Product)
+def create(dto: CreateProductDTO):
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    return create_product(dto)
+
+
+# READ ALL
+@app.get("/products", response_model=list[Product])
+def read_all():
+    return get_all_products()
+
+
+# READ ONE
+@app.get("/products/{name}", response_model=Product)
+def read_one(name: str):
+    product = get_product_by_name(name)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# UPDATE
+@app.put("/products/{name}", response_model=Product)
+def update(name: str, dto: UpdateProductDTO):
+    product = update_product(name, dto)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# DELETE
+@app.delete("/products/{name}")
+def delete(name: str): #defines function that will respond to DELETE requests at the /products/{name} endpoint
+    success = delete_product(name) # calls the delete_product function from database
+    if not success: # checks if the deletion was unsuccessful
+        raise HTTPException(status_code=404, detail="Product not found") # raises 404 error if product not found
+    return ""
+
+
+# new endpoint to create product via form
+@app.post("/products-form")
+def create_from_form(
+    request: Request,
+    name: str = Form(...),
+    price: float = Form(...),
+    in_stock: bool = Form(False),
+):
+    # Check how to move business logic to service layer.
+
+    dto = CreateProductDTO(
+        name=name,
+        price=price,
+        in_stock=in_stock
+    )
+
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    new_product = create_product(dto)
+
+    # After creating the product, redirect to the products table page
+    return templates.TemplateResponse(
+        "product.html",
+        {
+            "request": request,
+            "product": new_product
+        }
+    )
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\models.py ---
+
+from pydantic import BaseModel
+#what does a product contain
+class Product(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+#what do i require from the client to create a product
+class CreateProductDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+#when updated the name doesn't usually change only price and stock
+class UpdateProductDTO(BaseModel):
+    price: float
+    in_stock: bool
+
+
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\templates\product.html ---
+
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\templates\products.html ---
+
+{% from "components/dialog.html" import show_post with context %}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Products</title>
+
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js" defer></script>
+</head>
+<body>
+
+<h1>Products</h1>
+
+<h2>Create product</h2>
+
+<!-- Button that loads the form HTML -->
+<button
+    class="btn"
+    hx-get="/products-form"
+    hx-target="#create-form"
+    hx-swap="innerHTML" 
+>
+  New Product
+</button>
+<button type="button" onclick="document.getElementById('dialog-add-product').showModal()" class="btn-outline">Add Product</button>
+<dialog id="demo-dialog-edit-profile" class="dialog w-full sm:max-w-[425px] max-h-[612px]" aria-labelledby="demo-dialog-edit-profile-title" aria-describedby="demo-dialog-edit-profile-description" onclick="if (event.target === this) this.close()"></dialog>
+
+
+
+
+<!-- The form will be injected here -->
+<div id="create-form"></div>
+
+<hr>
+
+
+<!-- Button to load products -->
+<button
+    class="btn"
+    hx-get="/products-table" 
+    hx-target="#products-body"
+    hx-swap="innerHTML"
+    hx-trigger="click"
+>
+    Load Products
+</button>
+
+<br><br>
+
+<!-- Products table -->
+<table class="table" border="1" cellpadding="8">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Price</th>
+            <th>In stock</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+
+    <tbody id="products-body">
+        {% for product in products %}
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            class="btn"
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+{% endfor %}
+    </tbody>
+</table>
+
+</body>
+</html>
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\templates\products_table.html ---
+
+{% for product in products %}
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            class="btn"
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+{% endfor %}
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\templates\product_form.html ---
+
+<form
+  hx-post="/products-form"
+  hx-target="#products-body"
+  hx-swap="beforeend"
+>
+  <label>
+    Name:
+    <input type="text" name="name" required>
+  </label>
+  <br>
+
+  <label>
+    Price:
+    <input type="number" name="price" step="0.01" required>
+  </label>
+  <br>
+
+  <label>
+    In stock:
+    <input type="checkbox" name="in_stock" value="true">
+  </label>
+  <br><br>
+
+  <button  type="submit">Create</button>
+</form>
+
+--- START OF FILE: .\app\fastapi-htmx-example\app\templates\components\dialog.html ---
+
+{#
+  Renders a dialog component with optional trigger, header, body, and footer.
+
+  @param id {string} - Unique identifier for the dialog component.
+  @param trigger {string} [optional] - Text or HTML for the button that triggers the dialog.
+  @param title {string} [optional] - Title text displayed in the dialog header.
+  @param description {string} [optional] - Description text displayed below the title.
+  @param footer {string} [optional] - HTML content for the dialog footer.
+  @param main_attrs {object} [optional] - Additional HTML attributes for the main container div.
+  @param trigger_attrs {object} [optional] - Additional HTML attributes for the trigger button.
+  @param dialog_attrs {object} [optional] - Additional HTML attributes for the dialog content container.
+  @param header_attrs {object} [optional] - Additional HTML attributes for the dialog header.
+  @param body_attrs {object} [optional] - Additional HTML attributes for the dialog body section.
+  @param footer_attrs {object} [optional] - Additional HTML attributes for the dialog footer.
+  @param open {boolean} [optional] [default=false] - Whether the dialog should be open initially.
+  @param close_button {boolean} [optional] [default=true] - Whether to include a close button.
+  @param close_on_overlay_click {boolean} [optional] [default=true] - Whether clicking the overlay closes the dialog.
+#}
+{% macro dialog(
+  id=None,
+  trigger=None,
+  title=None,
+  description=None,
+  footer=None,
+  dialog_attrs={},
+  trigger_attrs={},
+  header_attrs={},
+  body_attrs={},
+  footer_attrs={},
+  open=false,
+  close_button=true,
+  close_on_overlay_click=true
+) %}
+{% set id = id or ("dialog-" + (range(100000, 999999) | random | string)) %}
+{% if trigger %}
+<button
+  type="button"
+  onclick="document.getElementById('{{ id }}').showModal()"
+  {% for key, value in trigger_attrs.items() %}
+    {{ key }}="{{ value }}"
+  {% endfor %}
+>
+  {{ trigger | safe }}
+</button>
+{% endif %}
+<dialog
+  id="{{ id }}"
+  class="dialog {{ dialog_attrs.class }}"
+  aria-labelledby="{{ id }}-title"
+  {% if description %}aria-describedby="{{ id }}-description"{% endif %}
+  {% if close_on_overlay_click %}onclick="if (event.target === this) this.close()"{% endif %}
+  {% for key, value in dialog_attrs.items() %}
+    {% if key != 'class' %}{{ key }}="{{ value }}"{% endif %}
+  {% endfor %}
+>
+  <div>
+    {% if title or description %}
+      <header
+        {% for key, value in header_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        <h2 id="{{ id }}-title">{{ title | safe }}</h2>
+        {% if description %}<p id="{{ id }}-description">{{ description | safe }}</p>{% endif %}
+      </header>
+    {% endif %}
+    {% if caller %}
+      <section
+        {% for key, value in body_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ caller() }}
+      </section>
+    {% endif %}
+    {% if footer %}
+      <footer
+        {% for key, value in footer_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ footer | safe }}
+      </footer>
+    {% endif %}
+    {% if close_button %}
+      <form method="dialog">
+        <button aria-label="Close dialog">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-icon lucide-x"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+      </form>
+    {% endif %}
+  </div>
+</dialog>
+{% endmacro %}
+
+--- START OF FILE: .\app\templates\products.html ---
+
+{% from "components/dialog.html" import dialog %}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Products</title>
+
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js" defer></script>
+    <!-- Dialog Polyfill -->
+    <script src="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.css">
+    <script>
+        function openDialog(dialogId) {
+            const dialog = document.getElementById(dialogId);
+            if (dialog) {
+                if (dialog.showModal) {
+                    dialog.showModal();
+                } else if (window.dialogPolyfill) {
+                    window.dialogPolyfill.registerDialog(dialog);
+                    dialog.showModal();
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+
+<h1>Products</h1>
+
+<!-- Products Grid with Dialogs -->
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; margin: 2rem 0;">
+    {% for product in products %}
+    {% call dialog(
+        id="product-dialog-" ~ loop.index,
+        title=product.name,
+        description="Product Details",
+        dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+    ) %}
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label><strong>Name:</strong></label>
+                <p>{{ product.name }}</p>
+            </div>
+            <div>
+                <label><strong>Price:</strong></label>
+                <p>${{ "%.2f"|format(product.price) }}</p>
+            </div>
+            <div>
+                <label><strong>Stock Status:</strong></label>
+                <p>
+                    {% if product.in_stock %}
+                        ✅ In Stock
+                    {% else %}
+                        ❌ Out of Stock
+                    {% endif %}A
+
+                </p>
+                
+            </div>
+            <div style="display: flex; gap: 0.5rem; margin-top: 1rem;">
+                <button
+                    class="btn"
+                    hx-delete="/products/{{ product.name }}"
+                    hx-confirm="Are you sure you want to delete {{ product.name }}?"
+                    hx-target="closest dialog"
+                    hx-swap="delete"
+                >
+                    Delete
+                </button>
+            </div>
+        </div>
+    {% endcall %}
+    
+    <!-- Product Card (Trigger) -->
+    <div class="product-card" style="display: flex; border: 1px solid #ddd; border-radius: 8px; padding: 0; cursor: pointer; transition: box-shadow 0.2s; overflow: hidden;"
+         onclick="document.getElementById('product-dialog-{{ loop.index }}').showModal()">
+        
+        <!-- Left side - Product Info -->
+        <div style="flex: 1; padding: 1rem; display: flex; flex-direction: column; justify-content: space-between;">
+            <h3 style="margin: 0 0 1rem 0;">{{ product.name }}</h3>
+            <p style="font-size: 1.25rem; font-weight: bold; color: #2563eb; margin: 0;">
+                ${{ "%.2f"|format(product.price) }}
+            </p>
+            <p style="color: {% if product.in_stock %}green{% else %}red{% endif %}; margin: 0;">
+                {% if product.in_stock %}
+                    ✅ In Stock
+                {% else %}
+                    ❌ Out of Stock
+                {% endif %}
+            </p>
+        </div>
+        
+        <!-- Right side - Picture -->
+        <div style="flex: 1; background: #f0f0f0; display: flex; align-items: center; justify-content: center; min-height: 200px;">
+            <img src="{{ product.image_url }}" alt="{{ product.name }}" style="width: 100%; height: 100%; object-fit: cover;">
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+
+<!-- Add Product Button -->
+<button type="button" onclick="openDialog('dialog-add-product')" class="btn">
+    Add New Product
+</button>
+
+<!-- Add Product Dialog -->
+{% call dialog(
+    id="dialog-add-product",
+    title="Add New Product",
+    description="Fill in the product details",
+    dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+) %}
+    <form hx-post="/products-form" hx-on::htmx:afterRequest="if(event.detail.xhr.status == 200) { document.getElementById('dialog-add-product').close(); location.reload(); }">
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label>Name:</label>
+                <input type="text" name="name" required class="input">
+            </div>
+            <div>
+                <label>Price:</label>
+                <input type="number" name="price" step="0.01" required class="input">
+            </div>
+            <div>
+                <label>Image URL:</label>
+                <input type="url" name="image_url" placeholder="https://example.com/image.jpg" class="input">
+            </div>
+            <div>
+                <label>
+                    <input type="checkbox" name="in_stock" value="true">
+                    In Stock
+                </label>
+            </div>
+            <button type="submit" class="btn">Create Product</button>
+        </div>
+    </form>
+{% endcall %}
+
+    <a href="products-table">Tabela e Produkteve</a>
+
+</body>
+</html>
+
+--- START OF FILE: .\app\templates\products_table.html ---
+
+{% from "components/dialog.html" import dialog %}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Products Table</title>
+
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js" defer></script>
+    <!-- Dialog Polyfill -->
+    <script src="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.css">
+    <script>
+        function openDialog(dialogId) {
+            const dialog = document.getElementById(dialogId);
+            if (dialog) {
+                if (dialog.showModal) {
+                    dialog.showModal();
+                } else if (window.dialogPolyfill) {
+                    window.dialogPolyfill.registerDialog(dialog);
+                    dialog.showModal();
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            padding: 2rem;
+            max-width: 1200px;
+            margin: 0 auto;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f9fafb;
+        }
+        
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 2rem;
+        }
+        
+        h1 {
+            margin: 0;
+            color: #1f2937;
+            font-size: 2rem;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+        }
+        
+        thead {
+            background: #f3f4f6;
+            border-bottom: 2px solid #e5e7eb;
+        }
+        
+        th {
+            padding: 1rem;
+            text-align: left;
+            font-weight: 600;
+            color: #374151;
+            font-size: 0.875rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        
+        td {
+            padding: 1rem;
+            border-bottom: 1px solid #e5e7eb;
+            color: #374151;
+        }
+        
+        tr:last-child td {
+            border-bottom: none;
+        }
+        
+        tbody tr:hover {
+            background: #f9fafb;
+        }
+        
+        .btn {
+            padding: 0.5rem 1rem;
+            background: #3b82f6;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.875rem;
+            font-weight: 500;
+            transition: all 0.2s;
+        }
+        
+        .btn:hover {
+            background: #2563eb;
+            transform: translateY(-1px);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        }
+        
+        .btn-danger {
+            background: #ef4444;
+        }
+        
+        .btn-danger:hover {
+            background: #dc2626;
+        }
+        
+        .badge {
+            display: inline-block;
+            padding: 0.25rem 0.75rem;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        
+        .badge-success {
+            background: #dcfce7;
+            color: #166534;
+        }
+        
+        .badge-warning {
+            background: #fef3c7;
+            color: #b45309;
+        }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <h1>Products Table</h1>
+    <button type="button" onclick="openDialog('dialog-add-product')" class="btn">
+        + Add New Product
+    </button>
+</div>
+
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Price</th>
+            <th>Stock Status</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+    <tbody id="products-body">
+        {% for product in products %}
+        <tr>
+            <td><strong>{{ product.name }}</strong></td>
+            <td>${{ "%.2f"|format(product.price) }}</td>
+            <td>
+                {% if product.in_stock %}
+                    <span class="badge badge-success">✓ In Stock</span>
+                {% else %}
+                    <span class="badge badge-warning">✗ Out of Stock</span>
+                {% endif %}
+            </td>
+            <td>
+                <button
+                    class="btn btn-danger"
+                    hx-delete="/products/{{ product.name }}"
+                    hx-confirm="Are you sure you want to delete {{ product.name }}?"
+                    hx-target="closest tr"
+                    hx-swap="delete"
+                >
+                    Delete
+                </button>
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
+<!-- Add Product Dialog -->
+{% call dialog(
+    id="dialog-add-product",
+    title="Add New Product",
+    description="Fill in the product details",
+    dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+) %}
+    <form hx-post="/products-form" hx-on::htmx:afterRequest="if(event.detail.xhr.status == 200) { document.getElementById('dialog-add-product').close(); location.reload(); }">
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label><strong>Name:</strong></label>
+                <input type="text" name="name" required class="input" style="width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.875rem;">
+            </div>
+            <div>
+                <label><strong>Price:</strong></label>
+                <input type="number" name="price" step="0.01" required class="input" style="width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.875rem;">
+            </div>
+            <div>
+                <label><strong>Image URL:</strong></label>
+                <input type="url" name="image_url" placeholder="https://example.com/image.jpg" class="input" style="width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.875rem;">
+            </div>
+            <div>
+                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                    <input type="checkbox" name="in_stock" value="true">
+                    <span><strong>In Stock</strong></span>
+                </label>
+            </div>
+            <button type="submit" class="btn" style="width: 100%;">Create Product</button>
+        </div>
+    </form>
+{% endcall %}
+
+</body>
+</html>
+
+--- START OF FILE: .\app\templates\product_form.html ---
+
+<form
+  hx-post="/products-form"
+  hx-target="#products-body"
+  hx-swap="beforeend"
+>
+  <label>
+    Name:
+    <input type="text" name="name" required>
+  </label>
+  <br>
+
+  <label>
+    Price:
+    <input type="number" name="price" step="0.01" required>
+  </label>
+  <br>
+
+  <label>
+    In stock:
+    <input type="checkbox" name="in_stock" value="true">
+  </label>
+  <br><br>
+
+  <button type="submit">Create</button>
+</form>
+
+--- START OF FILE: .\app\templates\components\dialog.html ---
+
+{#
+  Renders a dialog component with optional trigger, header, body, and footer.
+#}
+{% macro dialog(
+  id=None,
+  trigger=None,
+  title=None,
+  description=None,
+  footer=None,
+  dialog_attrs={},
+  trigger_attrs={},
+  header_attrs={},
+  body_attrs={},
+  footer_attrs={},
+  open=false,
+  close_button=true,
+  close_on_overlay_click=true
+) %}
+{% set id = id or ("dialog-" ~ (range(100000, 999999) | random | string)) %}
+{% if trigger %}
+<button
+  type="button"
+  onclick="document.getElementById('{{ id }}').showModal()"
+  {% for key, value in trigger_attrs.items() %}
+    {{ key }}="{{ value }}"
+  {% endfor %}
+>
+  {{ trigger | safe }}
+</button>
+{% endif %}
+<dialog
+  id="{{ id }}"
+  class="dialog {{ dialog_attrs.class }}"
+  aria-labelledby="{{ id }}-title"
+  {% if description %}aria-describedby="{{ id }}-description"{% endif %}
+  {% if close_on_overlay_click %}onclick="if (event.target === this) this.close()"{% endif %}
+  {% for key, value in dialog_attrs.items() %}
+    {% if key != 'class' %}{{ key }}="{{ value }}"{% endif %}
+  {% endfor %}
+>
+  <div>
+    {% if title or description %}
+      <header
+        {% for key, value in header_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        <h2 id="{{ id }}-title">{{ title | safe }}</h2>
+        {% if description %}<p id="{{ id }}-description">{{ description | safe }}</p>{% endif %}
+      </header>
+    {% endif %}
+    {% if caller %}
+      <section
+        {% for key, value in body_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ caller() }}
+      </section>
+    {% endif %}
+    {% if footer %}
+      <footer
+        {% for key, value in footer_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ footer | safe }}
+      </footer>
+    {% endif %}
+    {% if close_button %}
+      <form method="dialog">
+        <button aria-label="Close dialog">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-icon lucide-x"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </form>
+    {% endif %}
+  </div>
+</dialog>
+{% endmacro %}
+
+--- START OF FILE: .\app\templates\components\login.html ---
+
+{% from "components/products.html" import products %}
+
+<form action="/login" method="post">
+    <h2>Login</h2>
+    {% if error %}
+        <p style="color: red;">{{ error }}</p>
+    {% endif %}
+    <input type="text" name="username" placeholder="Username" required>
+    <input type="password" name="password" placeholder="Password" required>
+    <button type="submit">Log In</button>
+</form>
+
+--- START OF FILE: .\fastapi-htmx-example\dictionaries.py ---
+
+from pydantic import BaseModel
+
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+class DBItem(Item):
+    name: str
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+class UpdateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+class GetItemDTO(BaseModel):
+    name: str
+
+items = {}
+
+def add_item_to_db(item: DBItem):
+    items[item.name] = Item(price=item.price, in_stock=item.in_stock)
+
+def get_all_items():
+    return items
+
+def get_item_by_name(name: str):
+    return items.get(name)
+
+item = Item(price=19.99, in_stock=True)
+db_item = DBItem(name="Sample Item", price=18.99, in_stock=True)
+item_dto = CreateItemDTO(name="DTO Item", price=17.99, in_stock=True)
+
+print(item)
+print(db_item)
+print(item_dto)
+
+print("Database:")
+
+print(get_all_items())
+
+add_item_to_db(DBItem(name="Another Item", price=15.99, in_stock=False))
+
+print(get_all_items())
+
+add_item_to_db(DBItem(name="Yet Another Item", price=16.99, in_stock=False))
+
+print(get_all_items())
+
+print(get_item_by_name("Sample Item"))
+
+print(get_item_by_name("Another Item"))
+
+
+--- START OF FILE: .\fastapi-htmx-example\main1.py ---
+
+import sqlite3
+from pydantic import BaseModel
+
+
+
+# DATA MODELS (Pydantic)
+
+
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+
+class DBItem(Item):
+    name: str
+
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+class UpdateItemDTO(BaseModel):
+    price: float
+    in_stock: bool
+
+
+class GetItemDTO(BaseModel):
+    name: str
+
+
+
+# DATABASE CONNECTION
+
+
+def get_db_connection():
+    conn = sqlite3.connect("items.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+
+# DATABASE SETUP
+
+
+def create_table():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS items (
+            name TEXT PRIMARY KEY,
+            price REAL NOT NULL,
+            in_stock INTEGER NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def clear_items():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM items")
+    conn.commit()
+    conn.close()
+
+
+
+# DATABASE OPERATIONS (CRUD)
+
+
+def add_item_to_db(item: CreateItemDTO):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        INSERT INTO items (name, price, in_stock)
+        VALUES (?, ?, ?)
+    """, (item.name, item.price, int(item.in_stock)))
+
+    conn.commit()
+    conn.close()
+
+
+def get_all_items():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM items")
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        DBItem(
+            name=row["name"],
+            price=row["price"],
+            in_stock=bool(row["in_stock"])
+        )
+        for row in rows
+    ]
+
+
+def get_item_by_name(name: str):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT * FROM items WHERE name = ?",
+        (name,)
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return DBItem(
+        name=row["name"],
+        price=row["price"],
+        in_stock=bool(row["in_stock"])
+    )
+
+
+
+# RUN PROGRAM
+
+
+create_table()
+clear_items()
+
+add_item_to_db(CreateItemDTO(name="Keyboard", price=19.99, in_stock=False))
+add_item_to_db(CreateItemDTO(name="Headset", price=20.80, in_stock=True))
+add_item_to_db(CreateItemDTO(name="Mouse", price=18.49, in_stock=True))
+add_item_to_db(CreateItemDTO(name="Laptop", price=599.99, in_stock=True))
+
+print("All items:")
+print(get_all_items())
+
+print("\nSingle items:")
+print(get_item_by_name("Keyboard"))
+print(get_item_by_name("Headset"))
+print(get_item_by_name("Mouse"))
+print(get_item_by_name("Laptop"))
+print(get_item_by_name("NonExistingItem"))
+
+--- START OF FILE: .\fastapi-htmx-example\test.py ---
+
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI()
+
+# # ---------------- EXAMPLE 1 ----------------
+# @app.get("/hello/{username}")
+# def say_hello(username: str):
+#     return {"message": f"Hello, {username}!"}
+
+# # ---------------- EXAMPLE 2 ----------------
+# @app.get("/info")
+# def get_info(age: int, country: str):
+#     return {
+#         "Age received": age,
+#         "Country received": country
+#     }
+
+
+# ---------------- EXAMPLE 3 ----------------
+class Item(BaseModel):
+    price: float
+    in_stock: bool
+
+class CreateItemDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+# temp storage (fake db)
+items = {}
+
+cola = {"cola": Item(price=1.5, in_stock=True)}
+items.update(cola)
+pepsi = {"cepsi": Item(price=1.4, in_stock=True)}
+items.update(pepsi)
+
+# ------------------- POST -------------------
+@app.post("/items")
+def create_item(item: CreateItemDTO):
+    items.update({item.name: Item(price=item.price, in_stock=item.in_stock)})
+    return {
+        "message": "Item created successfully",
+        "item": item
+    }
+
+
+# ------------------- GET -------------------
+@app.get("/items")
+def get_items():
+    return {
+        "total": len(items),
+        "items": items
+    }
+
+
+@app.get("/items/{item_name}")
+def get_item(item_name: str):
+    return items.get(item_name)
+
+# ------------------- PUT -------------------
+@app.put("/items/{item_id}")
+def update_item(item_name: str, updated_item: Item):
+
+    items[item_name] = updated_item
+    items.update({item_name: updated_item})
+
+    return {
+        "message": "Item updated!",
+        "item": updated_item
+    }
+
+
+# ------------------- DELETE -------------------
+@app.delete("/items/{item_id}")
+def delete_item(item_name: str):
+
+    print(items)
+    deleted = items.pop(item_name)
+    return {
+        "message": "Item deleted!",
+        "deleted": deleted
+    }
+# To run the app, use the command: uvicorn main:app --reload
+#ta modivikoj items per ti aksesau nje item  (cola) me pak fjal nje item specifik
+# ta ndroj databasen nvend at tperdori dict
+
+
+--- START OF FILE: .\fastapi-htmx-example\app\database.py ---
+
+import sqlite3
+from models import Product, CreateProductDTO, UpdateProductDTO
+
+
+
+# DB connection
+
+def get_db_connection():
+    conn = sqlite3.connect("products.db")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+
+# DB setup
+
+def create_tables():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            price REAL NOT NULL,
+            in_stock INTEGER NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+
+# CREATE
+
+def create_product(dto: CreateProductDTO) -> Product:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "INSERT INTO products (name, price, in_stock) VALUES (?, ?, ?)",
+        (dto.name, dto.price, int(dto.in_stock))
+    )
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=dto.name,
+        price=dto.price,
+        in_stock=dto.in_stock
+    )
+
+
+
+# READ ONE
+
+def get_product_by_name(name: str) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT name, price, in_stock FROM products WHERE name = ?",
+        (name,)
+    )
+
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    return Product(
+        name=row["name"],
+        price=row["price"],
+        in_stock=bool(row["in_stock"])
+    )
+
+
+
+# READ ALL
+
+def get_all_products() -> list[Product]:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT name, price, in_stock FROM products")
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        Product(
+            name=row["name"],
+            price=row["price"],
+            in_stock=bool(row["in_stock"])
+        )
+        for row in rows
+    ]
+
+
+
+# UPDATE
+
+def update_product(name: str, dto: UpdateProductDTO) -> Product | None:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "UPDATE products SET price = ?, in_stock = ? WHERE name = ?",
+        (dto.price, int(dto.in_stock), name)
+    )
+
+    if cursor.rowcount == 0:
+        conn.close()
+        return None
+
+    conn.commit()
+    conn.close()
+
+    return Product(
+        name=name,
+        price=dto.price,
+        in_stock=dto.in_stock
+    )
+
+
+
+# DELETE
+
+def delete_product(name: str) -> bool:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "DELETE FROM products WHERE name = ?",
+        (name,)
+    )
+
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+
+    return deleted
+
+--- START OF FILE: .\fastapi-htmx-example\app\main.py ---
+
+from fastapi import FastAPI, Form, HTTPException
+from fastapi.templating import Jinja2Templates
+from fastapi import Request
+from fastapi import Response
+from models import Product, CreateProductDTO, UpdateProductDTO
+from database import (
+    create_tables,
+    create_product,
+    get_product_by_name,
+    get_all_products,
+    update_product,
+    delete_product,
+)
+
+app = FastAPI()
+templates = Jinja2Templates(directory="templates")
+
+# Ensure DB exists at startup
+create_tables()
+
+
+# ROOT
+@app.get("/")
+def root():
+    return {"message": "API is running"}
+
+
+# new root for the html page
+@app.get("/products-page")
+def products_page(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# products table page
+@app.get("/products-table")
+def products_table(request: Request):
+    products = get_all_products()
+    return templates.TemplateResponse(
+        "products_table.html",
+        {
+            "request": request,
+            "products": products
+        }
+    )
+
+
+# product form page to create new product
+@app.get("/products-form")
+def products_form(request: Request):
+    return templates.TemplateResponse(
+        "product_form.html",
+        {"request": request}
+    )
+
+
+# CREATE (JSON API – Swagger, Postman, etc.)
+@app.post("/products", response_model=Product)
+def create(dto: CreateProductDTO):
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    return create_product(dto)
+
+
+# READ ALL
+@app.get("/products", response_model=list[Product])
+def read_all():
+    return get_all_products()
+
+
+# READ ONE
+@app.get("/products/{name}", response_model=Product)
+def read_one(name: str):
+    product = get_product_by_name(name)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# UPDATE
+@app.put("/products/{name}", response_model=Product)
+def update(name: str, dto: UpdateProductDTO):
+    product = update_product(name, dto)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
+
+# DELETE
+@app.delete("/products/{name}")
+def delete(name: str): #defines function that will respond to DELETE requests at the /products/{name} endpoint
+    success = delete_product(name) # calls the delete_product function from database
+    if not success: # checks if the deletion was unsuccessful
+        raise HTTPException(status_code=404, detail="Product not found") # raises 404 error if product not found
+    return ""
+
+
+# new endpoint to create product via form
+@app.post("/products-form")
+def create_from_form(
+    request: Request,
+    name: str = Form(...),
+    price: float = Form(...),
+    in_stock: bool = Form(False),
+):
+    # Check how to move business logic to service layer.
+
+    dto = CreateProductDTO(
+        name=name,
+        price=price,
+        in_stock=in_stock
+    )
+
+    existing = get_product_by_name(dto.name)
+    if existing:
+        raise HTTPException(status_code=409, detail="Product already exists")
+
+    new_product = create_product(dto)
+
+    # After creating the product, redirect to the products table page
+    return templates.TemplateResponse(
+        "product.html",
+        {
+            "request": request,
+            "product": new_product
+        }
+    )
+
+--- START OF FILE: .\fastapi-htmx-example\app\models.py ---
+
+from pydantic import BaseModel
+#what does a product contain
+class Product(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+#what do i require from the client to create a product
+class CreateProductDTO(BaseModel):
+    name: str
+    price: float
+    in_stock: bool
+
+
+#when updated the name doesn't usually change only price and stock
+class UpdateProductDTO(BaseModel):
+    price: float
+    in_stock: bool
+
+
+
+--- START OF FILE: .\fastapi-htmx-example\app\templates\product.html ---
+
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+
+--- START OF FILE: .\fastapi-htmx-example\app\templates\products.html ---
+
+{% from "components/dialog.html" import show_post with context %}
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Products</title>
+
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js" defer></script>
+</head>
+<body>
+
+<h1>Products</h1>
+
+<h2>Create product</h2>
+
+<!-- Button that loads the form HTML -->
+<button
+    class="btn"
+    hx-get="/products-form"
+    hx-target="#create-form"
+    hx-swap="innerHTML" 
+>
+  New Product
+</button>
+<button type="button" onclick="document.getElementById('dialog-add-product').showModal()" class="btn-outline">Add Product</button>
+<dialog id="demo-dialog-edit-profile" class="dialog w-full sm:max-w-[425px] max-h-[612px]" aria-labelledby="demo-dialog-edit-profile-title" aria-describedby="demo-dialog-edit-profile-description" onclick="if (event.target === this) this.close()"></dialog>
+
+
+
+
+<!-- The form will be injected here -->
+<div id="create-form"></div>
+
+<hr>
+
+
+<!-- Button to load products -->
+<button
+    class="btn"
+    hx-get="/products-table" 
+    hx-target="#products-body"
+    hx-swap="innerHTML"
+    hx-trigger="click"
+>
+    Load Products
+</button>
+
+<br><br>
+
+<!-- Products table -->
+<table class="table" border="1" cellpadding="8">
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Price</th>
+            <th>In stock</th>
+            <th>Actions</th>
+        </tr>
+    </thead>
+
+    <tbody id="products-body">
+        {% for product in products %}
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            class="btn"
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+{% endfor %}
+    </tbody>
+</table>
+
+</body>
+</html>
+
+--- START OF FILE: .\fastapi-htmx-example\app\templates\products_table.html ---
+
+{% for product in products %}
+<tr>
+    <td>{{ product.name }}</td>
+    <td>{{ product.price }}</td>
+    <td>
+        {% if product.in_stock %}
+            in stock
+        {% else %}
+            out of stock
+        {% endif %}
+    </td>
+    <td>
+        <button
+            class="btn"
+            hx-delete="/products/{{ product.name }}"  # DELETE request to delete product 
+            hx-confirm="Are you sure?"                # confirmation for the deletion
+            hx-target="closest tr"                     # target the closest table row  
+            hx-swap="delete"                            #  FIXED*** remove the row from the DOM when we deleted we didnt remove it 
+        >
+            Delete
+        </button>
+    </td>
+</tr>
+{% endfor %}
+
+--- START OF FILE: .\fastapi-htmx-example\app\templates\product_form.html ---
+
+<form
+  hx-post="/products-form"
+  hx-target="#products-body"
+  hx-swap="beforeend"
+>
+  <label>
+    Name:
+    <input type="text" name="name" required>
+  </label>
+  <br>
+
+  <label>
+    Price:
+    <input type="number" name="price" step="0.01" required>
+  </label>
+  <br>
+
+  <label>
+    In stock:
+    <input type="checkbox" name="in_stock" value="true">
+  </label>
+  <br><br>
+
+  <button  type="submit">Create</button>
+</form>
+
+--- START OF FILE: .\fastapi-htmx-example\app\templates\components\dialog.html ---
+
+{#
+  Renders a dialog component with optional trigger, header, body, and footer.
+
+  @param id {string} - Unique identifier for the dialog component.
+  @param trigger {string} [optional] - Text or HTML for the button that triggers the dialog.
+  @param title {string} [optional] - Title text displayed in the dialog header.
+  @param description {string} [optional] - Description text displayed below the title.
+  @param footer {string} [optional] - HTML content for the dialog footer.
+  @param main_attrs {object} [optional] - Additional HTML attributes for the main container div.
+  @param trigger_attrs {object} [optional] - Additional HTML attributes for the trigger button.
+  @param dialog_attrs {object} [optional] - Additional HTML attributes for the dialog content container.
+  @param header_attrs {object} [optional] - Additional HTML attributes for the dialog header.
+  @param body_attrs {object} [optional] - Additional HTML attributes for the dialog body section.
+  @param footer_attrs {object} [optional] - Additional HTML attributes for the dialog footer.
+  @param open {boolean} [optional] [default=false] - Whether the dialog should be open initially.
+  @param close_button {boolean} [optional] [default=true] - Whether to include a close button.
+  @param close_on_overlay_click {boolean} [optional] [default=true] - Whether clicking the overlay closes the dialog.
+#}
+{% macro dialog(
+  id=None,
+  trigger=None,
+  title=None,
+  description=None,
+  footer=None,
+  dialog_attrs={},
+  trigger_attrs={},
+  header_attrs={},
+  body_attrs={},
+  footer_attrs={},
+  open=false,
+  close_button=true,
+  close_on_overlay_click=true
+) %}
+{% set id = id or ("dialog-" + (range(100000, 999999) | random | string)) %}
+{% if trigger %}
+<button
+  type="button"
+  onclick="document.getElementById('{{ id }}').showModal()"
+  {% for key, value in trigger_attrs.items() %}
+    {{ key }}="{{ value }}"
+  {% endfor %}
+>
+  {{ trigger | safe }}
+</button>
+{% endif %}
+<dialog
+  id="{{ id }}"
+  class="dialog {{ dialog_attrs.class }}"
+  aria-labelledby="{{ id }}-title"
+  {% if description %}aria-describedby="{{ id }}-description"{% endif %}
+  {% if close_on_overlay_click %}onclick="if (event.target === this) this.close()"{% endif %}
+  {% for key, value in dialog_attrs.items() %}
+    {% if key != 'class' %}{{ key }}="{{ value }}"{% endif %}
+  {% endfor %}
+>
+  <div>
+    {% if title or description %}
+      <header
+        {% for key, value in header_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        <h2 id="{{ id }}-title">{{ title | safe }}</h2>
+        {% if description %}<p id="{{ id }}-description">{{ description | safe }}</p>{% endif %}
+      </header>
+    {% endif %}
+    {% if caller %}
+      <section
+        {% for key, value in body_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ caller() }}
+      </section>
+    {% endif %}
+    {% if footer %}
+      <footer
+        {% for key, value in footer_attrs.items() %}
+          {{ key }}="{{ value }}"
+        {% endfor %}
+      >
+        {{ footer | safe }}
+      </footer>
+    {% endif %}
+    {% if close_button %}
+      <form method="dialog">
+        <button aria-label="Close dialog">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-icon lucide-x"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+      </form>
+    {% endif %}
+  </div>
+</dialog>
+{% endmacro %}

@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% from "components/dialog.html" import dialog %}
+
+{% block title %}Products{% endblock %}
+
+{% block extra_css %}
+    <!-- Basecoat CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/basecoat.cdn.min.css">
+    <!-- Dialog Polyfill -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.css">
+{% endblock %}
+
+{% block content %}
+<h1>Products</h1>
+
+<!-- Products Grid with Dialogs -->
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; margin: 2rem 0;">
+    {% for product in products %}
+    {% call dialog(
+        id="product-dialog-" ~ loop.index,
+        title=product.name,
+        description="Product Details",
+        dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+    ) %}
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label><strong>Name:</strong></label>
+                <p>{{ product.name }}</p>
+            </div>
+            <div>
+                <label><strong>Price:</strong></label>
+                <p>${{ "%.2f"|format(product.price) }}</p>
+            </div>
+            <div>
+                <label><strong>Stock Status:</strong></label>
+                <p>
+                    {% if product.in_stock %}
+                        ✅ In Stock
+                    {% else %}
+                        ❌ Out of Stock
+                    {% endif %}
+                </p>
+            </div>
+            <div style="display: flex; gap: 0.5rem; margin-top: 1rem;">
+                <button
+                    class="btn"
+                    hx-delete="/products/{{ product.name }}"
+                    hx-confirm="Are you sure you want to delete {{ product.name }}?"
+                    hx-target="closest dialog"
+                    hx-swap="delete"
+                >
+                    Delete
+                </button>
+            </div>
+        </div>
+    {% endcall %}
+    
+    <!-- Product Card (Trigger) -->
+    <div class="product-card" style="display: flex; border: 1px solid #ddd; border-radius: 8px; padding: 0; cursor: pointer; transition: box-shadow 0.2s; overflow: hidden;"
+         onclick="document.getElementById('product-dialog-{{ loop.index }}').showModal()">
+        
+        <!-- Left side - Product Info -->
+        <div style="flex: 1; padding: 1rem; display: flex; flex-direction: column; justify-content: space-between;">
+            <h3 style="margin: 0 0 1rem 0;">{{ product.name }}</h3>
+            <p style="font-size: 1.25rem; font-weight: bold; color: #2563eb; margin: 0;">
+                ${{ "%.2f"|format(product.price) }}
+            </p>
+            <p style="color: {% if product.in_stock %}green{% else %}red{% endif %}; margin: 0;">
+                {% if product.in_stock %}
+                    ✅ In Stock
+                {% else %}
+                    ❌ Out of Stock
+                {% endif %}
+            </p>
+        </div>
+        
+        <!-- Right side - Picture -->
+        <div style="flex: 1; background: #f0f0f0; display: flex; align-items: center; justify-content: center; min-height: 200px;">
+            <img src="{{ product.image_url }}" alt="{{ product.name }}" style="width: 100%; height: 100%; object-fit: cover;">
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<!-- Add Product Button -->
+<button type="button" onclick="openDialog('dialog-add-product')" class="btn">
+    Add New Product
+</button>
+
+<!-- Add Product Dialog -->
+{% call dialog(
+    id="dialog-add-product",
+    title="Add New Product",
+    description="Fill in the product details",
+    dialog_attrs={"class": "w-full sm:max-w-[425px]"}
+) %}
+    <form hx-post="/products-form" hx-on::htmx:afterRequest="if(event.detail.xhr.status == 200) { document.getElementById('dialog-add-product').close(); location.reload(); }">
+        <div style="display: grid; gap: 1rem;">
+            <div>
+                <label>Name:</label>
+                <input type="text" name="name" required class="input">
+            </div>
+            <div>
+                <label>Price:</label>
+                <input type="number" name="price" step="0.01" required class="input">
+            </div>
+            <div>
+                <label>Image URL:</label>
+                <input type="url" name="image_url" placeholder="https://example.com/image.jpg" class="input">
+            </div>
+            <div>
+                <label>
+                    <input type="checkbox" name="in_stock" value="true">
+                    In Stock
+                </label>
+            </div>
+            <button type="submit" class="btn">Create Product</button>
+        </div>
+    </form>
+{% endcall %}
+
+<a href="/products-table">Tabela e Produkteve</a>
+{% endblock %}
+
+{% block extra_js %}
+    <!-- HTMX -->
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <!-- Basecoat CSS JS -->
+    <script src="https://cdn.jsdelivr.net/npm/basecoat-css@0.3.9/dist/js/all.min.js"></script>
+    <!-- Dialog Polyfill -->
+    <script src="https://cdn.jsdelivr.net/npm/dialog-polyfill@0.5.6/dist/dialog-polyfill.js"></script>
+    <script>
+        function openDialog(dialogId) {
+            const dialog = document.getElementById(dialogId);
+            if (dialog) {
+                if (dialog.showModal) {
+                    dialog.showModal();
+                } else if (window.dialogPolyfill) {
+                    window.dialogPolyfill.registerDialog(dialog);
+                    dialog.showModal();
+                }
+            }
+        }
+    </script>
+{% endblock %}

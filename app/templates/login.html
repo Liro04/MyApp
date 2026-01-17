@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+
+{% block title %}Login{% endblock %}
+
+{% block content %}
+<div class="max-w-md mx-auto mt-8">
+    <div class="rounded-lg border bg-card p-6">
+        <h2 class="text-2xl font-bold mb-4">Login</h2>
+        
+        {% if error %}
+        <div class="rounded-lg border border-destructive bg-destructive/10 p-3 mb-4">
+            <p class="text-sm text-destructive">{{ error }}</p>
+        </div>
+        {% endif %}
+        
+        <form action="/login" method="post" class="space-y-4">
+            <div>
+                <input 
+                    type="text" 
+                    name="username" 
+                    placeholder="Username" 
+                    required
+                    class="w-full rounded-md border border-input bg-background px-3 py-2"
+                >
+            </div>
+            
+            <div>
+                <input 
+                    type="password" 
+                    name="password" 
+                    placeholder="Password" 
+                    required
+                    class="w-full rounded-md border border-input bg-background px-3 py-2"
+                >
+            </div>
+            
+            <button 
+                type="submit"
+                class="w-full rounded-md bg-primary text-primary-foreground px-4 py-2 hover:bg-primary/90"
+            >
+                Log In
+            </button>
+        </form>
+        
+        <p class="text-sm text-muted-foreground mt-4 text-center">
+            Test: username = <strong>johndoe</strong>, password = <strong>secret</strong>
+        </p>
+    </div>
+</div>
+{% endblock %}
